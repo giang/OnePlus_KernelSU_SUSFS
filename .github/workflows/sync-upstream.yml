@@ -1,0 +1,80 @@
+name: Sync Upstream
+
+on:
+  schedule:
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
+
+jobs:
+  sync-and-replace:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.WORKFLOW_PUSH_TOKEN || github.token }}
+
+      - name: Sync upstream, replace text, and update sync-bot
+        run: |
+          # Lưu tạm file workflow hiện tại vào thư mục /tmp trước khi reset nhánh
+          cp .github/workflows/sync-upstream.yml /tmp/sync-upstream.yml
+
+          # 1. Lấy code mới nhất từ repo gốc của LingLuo17
+          git remote add upstream https://github.com/LingLuo17/OnePlus_KernelSU_SUSFS.git
+          git fetch upstream main
+          git checkout -B main upstream/main
+
+          # 2. Thay thế text trực tiếp trong cả 2 file
+          python3 - << 'EOF'
+          import os
+
+          replacements = [
+              (
+                  "scripts/ksu_post_setup.sh",
+                  r'''BRAND=$(echo 'TGluZ0x1bw==' | base64 -d)''',
+                  r'''BRAND="giang@techs.review"''',
+              ),
+              (
+                  ".github/actions/build-kernel/action.yml",
+                  r"""grep -qF 'KSU_VERSION_FULL := v$(if $(KSU_VERSION_TAG),$(KSU_VERSION_TAG),unknown)-$(KSU_VERSION_SHA)@LingLuo' KernelSU/kernel/Kbuild""",
+                  r"""grep -qF 'KSU_VERSION_FULL := v$(if $(KSU_VERSION_TAG),$(KSU_VERSION_TAG),unknown)-$(KSU_VERSION_SHA)@giang@techs.review' KernelSU/kernel/Kbuild""",
+              ),
+          ]
+
+          for filepath, old_text, new_text in replacements:
+              if not os.path.exists(filepath):
+                  print(f"Không tìm thấy file: {filepath}")
+                  continue
+              with open(filepath, "r", encoding="utf-8") as f:
+                  content = f.read()
+
+              if new_text in content:
+                  print(f"File {filepath} đã có sẵn thay đổi. Bỏ qua.")
+              elif old_text in content:
+                  content = content.replace(old_text, new_text)
+                  with open(filepath, "w", encoding="utf-8") as f:
+                      f.write(content)
+                  print(f"Đã cập nhật text trong file: {filepath}")
+              else:
+                  print(f"Cảnh báo: Không tìm thấy text gốc trong {filepath}")
+          EOF
+
+          # 3. Commit thay đổi trên main (nếu có) và đẩy lên main
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+          if [ -n "$(git status --porcelain)" ]; then
+            git add .
+            git commit -m "chore: sync upstream and update custom brand"
+          fi
+
+          git push origin main --force
+
+          # 4. Đồng bộ nhánh sync-bot theo đúng nhánh main và chỉ giữ lại file workflow này
+          git checkout -B sync-bot main
+          mkdir -p .github/workflows
+          cp /tmp/sync-upstream.yml .github/workflows/sync-upstream.yml
+          git add .github/workflows/sync-upstream.yml
+          git commit -m "chore: keep sync-upstream workflow"
+          git push origin sync-bot --force
